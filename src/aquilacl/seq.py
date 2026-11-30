@@ -49,7 +49,9 @@ case). design.json uses_time = (time-encoding != none).
 
 Environment (--env DIR, default off): DIR/<bird>.parquet with one row per meta row; every numeric column is
 standardised with train-bird mean and sd (NaN -> 0) and projected. Without --env nothing is read from any env
-location. design.json uses_env = bool(--env) or the parent's uses_env.
+location. design.json uses_env = bool(--env) or the parent's uses_env. With --env the env features are dropped
+together with the time features (same --time-dropout draw) and 'h_notime' is written with time AND env features
+zeroed: 'h_notime' is the side-input-free path of any design that uses time or env (scorecard spec v2.2).
 
 Objective: span masking of --mask-min..--mask-max of each sequence's tokens (spans of --mask-span tokens, at least
 one token masked and one kept), predicting the standardised frozen input h (train-bird mean/sd) of the masked
@@ -187,8 +189,16 @@ def load_streams(parent: Path, windows: Path, time_encoding: str, env: Path | No
     return build_streams(H, M, time_encoding, env)
 
 
-def build_streams(h_by_bird: dict, meta_by_bird: dict, time_encoding: str, env: Path | None = None) -> dict:
-    """Concatenated per-bird streams (birds sorted, rows in meta order; birds with empty meta skipped)."""
+def read_env(env: Path, bird: str) -> tuple[np.ndarray, list[str]]:
+    """Numeric env columns of DIR/<bird>.parquet (float32, rows = meta rows) and their names."""
+    e = pd.read_parquet(Path(env) / f"{bird}.parquet").select_dtypes("number")
+    return e.to_numpy(np.float32), list(e.columns)
+
+
+def build_streams(h_by_bird: dict, meta_by_bird: dict, time_encoding: str, env: Path | None = None,
+                  env_by_bird: dict | None = None) -> dict:
+    """Concatenated per-bird streams (birds sorted, rows in meta order; birds with empty meta skipped).
+    ``env_by_bird`` {key: array} replaces reading ``env``/<key>.parquet (contextual_embed of edited streams)."""
     birds, offs, H, FMT, T, ABS, E, DAY, BOUTS = [], [0], [], [], [], [], [], [], []
     env_cols = None
     for b in sorted(meta_by_bird):
@@ -213,15 +223,17 @@ def build_streams(h_by_bird: dict, meta_by_bird: dict, time_encoding: str, env: 
         if time_encoding == "absolute":
             ABS.append(absolute_features(ts, m["local_solar_hour"].to_numpy(float)))
         if env is not None:
-            e = pd.read_parquet(Path(env) / f"{b}.parquet")
+            if env_by_bird is not None:
+                e, cols = np.asarray(env_by_bird[b], np.float32), env_cols
+            else:
+                e, cols = read_env(env, b)
             if len(e) != len(m):
                 raise SystemExit(f"env {b}: {len(e)} rows but {len(m)} windows")
-            e = e.select_dtypes("number")
             if env_cols is None:
-                env_cols = list(e.columns)
-            elif list(e.columns) != env_cols:
+                env_cols = cols
+            elif cols != env_cols:
                 raise SystemExit(f"env {b}: columns differ from the first bird's")
-            E.append(e.to_numpy(np.float32))
+            E.append(e)
     return {"birds": birds, "offs": np.array(offs), "H": np.concatenate(H), "fmt": np.concatenate(FMT),
             "t": np.concatenate(T), "day": DAY, "bout": BOUTS,
             "abs": np.concatenate(ABS) if ABS else None, "env": np.concatenate(E) if E else None, "env_cols": env_cols}
@@ -293,6 +305,8 @@ class Batcher:
         if tf is not None and notime is not None:
             tf = tf * (~notime)[:, None, None].float()
         ef = self.env[s] * vf if self.env is not None else None
+        if ef is not None and notime is not None:
+            ef = ef * (~notime)[:, None, None].float()
         return x, fmt, valid, tf, ef
 
 
@@ -428,7 +442,8 @@ def embed_all(model, batcher, S: dict, cfg, uses_time: bool, out_dim: int, run: 
 
 
 def contextual_embed(run_dir, h_by_bird: dict[str, np.ndarray], meta_by_bird: dict[str, pd.DataFrame],
-                     device: str = "cpu", notime: bool = False) -> dict[str, np.ndarray]:
+                     device: str = "cpu", notime: bool = False, env_by_bird: dict | None = None
+                     ) -> dict[str, np.ndarray]:
     """Contextual h (float32, N x out_dim per bird) of a trained seq run for arbitrary input parent-h arrays.
 
     For scorecard rows that change the input (GPS-masked h, injected bouts or days). Uses the run's latest
@@ -436,8 +451,8 @@ def contextual_embed(run_dir, h_by_bird: dict[str, np.ndarray], meta_by_bird: di
     tiling (offset from the run's seed and the bird id), format embeddings and time features as the run's own
     embedding pass, which it reproduces exactly for the same input. ``meta_by_bird[b]`` needs META_COLS, rows
     aligned with ``h_by_bird[b]``, in time order. ``notime=True`` gives the h_notime path (time features zeroed;
-    identical to h for a run without time encoding). A run with --env reads env features from its configured env
-    directory. No settings check against a parent; nothing is written into run_dir.
+    identical to h for a run without time or env inputs; env features are zeroed too). A run with --env reads env
+    features from its configured env directory, or from ``env_by_bird`` {key: rows aligned with meta} when given. No settings check against a parent; nothing is written into run_dir.
     """
     run_dir = Path(run_dir)
     ckpts = sorted(run_dir.glob("ckpt_*.pt"))
@@ -447,7 +462,7 @@ def contextual_embed(run_dir, h_by_bird: dict[str, np.ndarray], meta_by_bird: di
     ck = torch.load(ckpts[-1], map_location="cpu")  # standardisation tensors are read with .numpy()
     env = c.get("env") if c.get("env") not in (None, "None") else None
     te = c["time_encoding"]
-    S = build_streams(h_by_bird, meta_by_bird, te, env)
+    S = build_streams(h_by_bird, meta_by_bird, te, env, env_by_bird)
     mean, sd = ck["mean"].numpy(), ck["sd"].numpy()
     em = ck["env_mean"].numpy() if "env_mean" in ck else None
     es = ck["env_sd"].numpy() if "env_sd" in ck else None
@@ -460,7 +475,7 @@ def contextual_embed(run_dir, h_by_bird: dict[str, np.ndarray], meta_by_bird: di
                      N_TIME[te], 0 if S["env"] is None else S["env"].shape[1]).to(device)
     model.load_state_dict(ck["model"])
     batcher = Batcher(S, mean, sd, te, em, es, device)
-    nt = notime and te != "none"
+    nt = notime and (te != "none" or env is not None)
     return {b: window_h(model, batcher, S, i, c["max_len"], c["seed"], nt, device, c["infer_batch"])
             for i, b in enumerate(S["birds"])}
 
@@ -478,7 +493,8 @@ def embed_input(cfg) -> None:
         m = pd.read_parquet(cfg.windows / f.stem / "meta.parquet", columns=META_COLS)
         if len(m):
             H[f.stem], M[f.stem] = np.load(f)["h"], m
-    uses_time = json.loads((cfg.run / "config.json").read_text())["time_encoding"] != "none"
+    rc = json.loads((cfg.run / "config.json").read_text())
+    uses_time = rc["time_encoding"] != "none" or rc.get("env") not in (None, "None")  # side inputs -> h_notime
     res = {"h": contextual_embed(cfg.run, H, M, cfg.device)}
     if uses_time:
         res["h_notime"] = contextual_embed(cfg.run, H, M, cfg.device, notime=True)
@@ -650,7 +666,7 @@ def main(argv=None):
         m_np = span_mask(idx_np >= 0, sampler.rng, cfg.mask_min, cfg.mask_max, cfg.mask_span)
         idx = torch.from_numpy(idx_np).to(dev)
         masked = torch.from_numpy(m_np).to(dev)
-        nt = (torch.rand(cfg.batch, device=dev) < cfg.time_dropout) if uses_time else None
+        nt = (torch.rand(cfg.batch, device=dev) < cfg.time_dropout) if (uses_time or S["env"] is not None) else None
         x, fmt, valid, tf, ef = batcher(idx, nt)
         for gp in opt.param_groups:
             gp["lr"] = lr_at(step, cfg)
@@ -690,7 +706,7 @@ def main(argv=None):
                                                         "env_sd": torch.from_numpy(env_sd)})}, cfg.run / f"ckpt_{step:07d}.pt")
             print(f"step {step} loss {loss.item():.4f} ({time.time() - t0:.0f} s)", flush=True)
     log.close()
-    info.update(embed_all(model, batcher, S, cfg, uses_time, out_dim, cfg.run))
+    info.update(embed_all(model, batcher, S, cfg, uses_time or S["env"] is not None, out_dim, cfg.run))
     info["trained_steps"] = step
     (cfg.run / "seq_info.json").write_text(json.dumps(info, indent=1))
     print("embeddings written")

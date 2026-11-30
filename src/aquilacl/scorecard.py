@@ -27,9 +27,11 @@ Permutation p values (n_perm, default 200) are computed for the repeated-CV rows
 no p (their uncertainty is the paired bird bootstrap in compare_scorecards). G4/G4b use demography.sign_flip.
 
 Representations. h = embeddings/<bird>.npz 'h' (L2-normalised per window before any bird / day / month mean, as in
-demography and states). Time/position-informed designs (design.json uses_time) are scored on 'h_notime' in the rows
-G2, G3, G4, G4b, G5, G7c, G8, G8b when that key exists, else those rows carry "time/position-informed: not
-comparable". Environment designs (uses_env) carry "environment-informed: not comparable" on the same rows plus G9.
+demography and states). Designs with side inputs are scored on 'h_notime' (time AND env features zeroed, spec v2.2)
+in TIME_ROWS (uses_time) and ENV_ROWS = TIME_ROWS + G9, G9c (uses_env) when that key exists, else those rows carry
+"time- or environment-informed: not comparable". G9 (v2.2) is tag identity: still windows (VeDBA < STILL_VEDBA) on
+the context-free path (a level-2 design's parent h); G9c is the v2.1 identity row (all windows, design h),
+descriptive. G7 of an env design: injected bouts carry the host's env rows; G7c runs on h_notime (env zeroed).
 G6 and G9b re-embed windows with the GPS mask zeroed: latest checkpoint loaded as evaluate._latest_model, acceleration
 prepared as in dataset.load (common_format with config.json step_g/clip_g in the sensor frame, then the rotation R of
 the run's orientation.json, which includes the yaw for derotate_yaw runs), GPS values and mask all zero. Level-2
@@ -109,10 +111,10 @@ from sklearn.metrics import roc_auc_score
 from . import anomaly, demography, evaluate, reference, states
 from .windows import GPS_CHANNELS
 
-SPEC = "docs/SCORECARD_spec.md v2.1 (2026-11-27)"
+SPEC = "docs/SCORECARD_spec.md v2.2 (2026-11-30)"
 SEED0 = 20261127
 ROW_IDS = {"G1": 1, "G1b": 2, "G2": 3, "G3": 4, "G4": 5, "G4b": 6, "G5": 7, "G6": 8, "G7a": 9, "G7c": 10, "G7d": 11,
-           "G7b": 12, "G8": 13, "G8b": 14, "G8c": 15, "G9": 16, "G9b": 17, "G10": 18}
+           "G7b": 12, "G8": 13, "G8b": 14, "G8c": 15, "G9": 16, "G9b": 17, "G10": 18, "G9c": 19}
 ROWS = {  # id: goal, kind, metric, better, minimum effect
     "G1": ("Sex", "S", "AUC", "up", 0.03),
     "G1b": ("Sex by mode", "D", "AUC (continuous; scheduled)", "up", None),
@@ -129,14 +131,16 @@ ROWS = {  # id: goal, kind, metric, better, minimum effect
     "G8": ("Movement-strategy groups", "D/S", "AUC", "up", 0.03),
     "G8b": ("Unsupervised bird groups", "D", "max over k of min bootstrap Jaccard", "up", None),
     "G8c": ("Behaviour types", "D", "largest stable K", "up", None),
-    "G9": ("Individual identity", "S", "balanced accuracy", "down", 0.02),
+    "G9": ("Tag identity (still windows, context-free path)", "S", "balanced accuracy", "down", 0.02),
+    "G9c": ("Individual identity (all windows, design h)", "D", "balanced accuracy", "down", None),
     "G9b": ("Recording mode from acceleration", "D", "balanced accuracy", "down", None),
     "G10": ("Kinematic guard rails", "guard", "R2 per target", "up", None),
 }
 GUARD_TOL = 0.02
 TIME_ROWS = ("G2", "G3", "G4", "G4b", "G5", "G7c", "G8", "G8b")  # spec list; G4b added (same bird-month table as G4)
-ENV_ROWS = TIME_ROWS + ("G9",)
-WINDOW_ROWS = ("G2", "G6", "G7a", "G7b", "G7c", "G7d", "G9", "G9b", "G10")
+ENV_ROWS = TIME_ROWS + ("G9", "G9c")
+WINDOW_ROWS = ("G2", "G6", "G7a", "G7b", "G7c", "G7d", "G9", "G9c", "G9b", "G10")
+STILL_VEDBA = 0.02  # G9 still windows: VeDBA < 0.02 g (stage-7 "still" threshold), any recording format
 FULL = 190  # full 10 s window: continuous-mode / full-window rows (G6, G9b, G10, flapping)
 SCHED_MIN = 40  # scheduled-domain rows (G2, G3, G4, G4b, G5, G7c): k=0 windows with >= 40 samples (spec note 2026-11-27)
 MODE_MIN, G1_MIN_FLIGHT = 50, 200
@@ -416,6 +420,7 @@ class Rep:
         self.is_features = cols is not None
         self._unit_rows = None
         self.l2 = None  # level-2 runs: {"run", "parent_H", "notime"} (G7 injections in the parent stream)
+        self.base_X = None  # context-free path for G9 (level-2 designs: the parent's h); None = X
 
     def window(self, rows, drop: str | None = None) -> np.ndarray:
         X = np.asarray(self.X[rows], np.float32)
@@ -1476,15 +1481,16 @@ def seq_meta(F: pd.DataFrame) -> pd.DataFrame:
                          "acc_samples": F["acc_samples"].to_numpy(), "local_solar_hour": lsh})
 
 
-def l2_embed(run: Path, pieces: dict, device: str, notime: bool, concat=None) -> dict:
+def l2_embed(run: Path, pieces: dict, device: str, notime: bool, concat=None, env_pieces: dict | None = None) -> dict:
     """seq.contextual_embed of {key: (parent h, meta)}; each key is its own stream. ``concat`` = (parent scale,
     context scale) of a concatenation design (design.json "concat"): [parent h / s_p, contextual h / s_c]."""
     from . import seq
 
     if not pieces:
         return {}
+    kw = {"env_by_bird": env_pieces} if env_pieces is not None else {}
     res = seq.contextual_embed(run, {k: v[0] for k, v in pieces.items()}, {k: v[1] for k, v in pieces.items()},
-                               device, notime)
+                               device, notime, **kw)
     if concat is None:
         return res
     sp, sc_ = concat
@@ -1514,6 +1520,22 @@ def level2_g7_seqs(ctx: Ctx, rep: Rep, inj: pd.DataFrame, part: str) -> dict:
     F, Hp = ctx.F, l2["parent_H"]
     starts = F.groupby("bird", sort=False).indices
     pieces, query = {}, {}
+    # env designs (spec v2.2): an injected bout carries the HOST's environment at the host rows it replaces;
+    # day injections are scored only on the side-input-free path (G7c is a time/env row), where env is zeroed
+    env_dir = None
+    if l2.get("uses_env"):
+        c = json.loads((l2["run"] / "config.json").read_text())
+        env_dir = c.get("env") if c.get("env") not in (None, "None") else None
+        if part == "days" and not l2["notime"]:
+            raise ValueError("G7c of an env design must be scored on the h_notime path")
+    envs, epieces = {}, {}
+
+    def env_of(b):
+        if b not in envs:
+            from . import seq
+            envs[b] = seq.read_env(env_dir, b)[0]
+        return envs[b]
+
     for e in inj.itertuples():
         ix = starts[e.bird]
         Fb = F.iloc[ix]
@@ -1525,6 +1547,8 @@ def level2_g7_seqs(ctx: Ctx, rep: Rep, inj: pd.DataFrame, part: str) -> dict:
             ck = f"{e.bird}|clean|{hr[0]}"
             if ck not in pieces:
                 pieces[ck] = (hp[lo:hi], mb.iloc[lo:hi].reset_index(drop=True))
+                if env_dir is not None:
+                    epieces[ck] = env_of(e.bird)[lo:hi]
             dsrc = np.asarray(Hp[starts[e.donor_bird][np.asarray(e.donor_rows, int)]], np.float32)
             h = hp[lo:hi].copy()
             m = mb.iloc[lo:hi].reset_index(drop=True)
@@ -1536,6 +1560,8 @@ def level2_g7_seqs(ctx: Ctx, rep: Rep, inj: pd.DataFrame, part: str) -> dict:
             qpos = np.searchsorted(keep_, q[:nd])
             ik = f"{e.bird}|inj|{e.Index}"
             pieces[ik] = (h[keep_], m.iloc[keep_].reset_index(drop=True))
+            if env_dir is not None:
+                epieces[ik] = env_of(e.bird)[lo:hi][keep_]
             query[e.Index] = (ik, qpos, ck, q, None, None)
         else:
             day = Fb["day"].to_numpy()
@@ -1558,8 +1584,12 @@ def level2_g7_seqs(ctx: Ctx, rep: Rep, inj: pd.DataFrame, part: str) -> dict:
             ik, ck = f"{e.bird}|inj|{e.Index}", f"{e.bird}|clean|{e.Index}"
             pieces[ik] = (h, m)
             pieces[ck] = (hp[lo:hi], mb.iloc[lo:hi].reset_index(drop=True))
+            if env_dir is not None:  # zeroed on the h_notime path; NaN -> 0 after standardisation
+                ne = env_of(e.bird).shape[1]
+                epieces[ik] = np.full((len(h), ne), np.nan, np.float32)
+                epieces[ck] = np.full((hi - lo, ne), np.nan, np.float32)
             query[e.Index] = (ik, qpos, ck, hd[hsel] - lo, day_strata(Fd, dd[sel0]), day_strata(Fb, hd[hsel]))
-    res = l2_embed(l2["run"], pieces, ctx.device, l2["notime"], l2.get("concat"))
+    res = l2_embed(l2["run"], pieces, ctx.device, l2["notime"], l2.get("concat"), epieces if env_dir else None)
     out = {}
     for i, (ik, qp, ck, cq, hr_i, hr_c) in query.items():
         o = {"seq": anomaly.norm_rows(res[ik][qp]), "clean_seq": anomaly.norm_rows(res[ck][cq])}
@@ -1585,9 +1615,6 @@ def g7_score(ctx: Ctx, rep: Rep, part: str) -> dict:
         fit = sample_rows(ctx, "G7pca", sched, ctx.train, CAPS["G7_pca_per_bird"], "G7c", 1)
         p = PCA(min(anomaly.DAY_PCS, U.shape[1], len(fit)), random_state=0).fit(U[fit])
         pca = (p.mean_.astype(np.float32), p.components_.astype(np.float32))
-    if getattr(rep, "l2", None) and rep.l2.get("uses_env"):
-        raise NotImplementedError("G7 for level-2 runs with environment inputs is not implemented (I8): the injected "
-                                  "crop would need the donor's env features")
     l2 = level2_g7_seqs(ctx, rep, inj, part) if getattr(rep, "l2", None) else None
     jobs = []
     for bi, b in enumerate(sorted(set(inj["bird"]))):
@@ -1750,13 +1777,45 @@ def row_G8c(ctx, rep, cache):
                     f"(>= {states.PRESENCE_MIN_BIRDS} birds with >= {states.PRESENCE_MIN_WINDOWS} windows, both cohorts)"}
 
 
-def row_G9(ctx, rep, cache):
-    out = evaluate.nuisance_vs_features(ctx.F, rep.X, ctx.test, rng_of("G9"), posture_fn=None)
+def _impute(X: np.ndarray) -> np.ndarray:
+    """Column-median imputation; a column with no finite value in the subset becomes 0."""
+    X = np.asarray(X, np.float32)
+    miss = ~np.isfinite(X)
+    if not miss.any():
+        return X
+    with np.errstate(all="ignore"):
+        med = np.nan_to_num(np.nanmedian(np.where(miss, np.nan, X), axis=0), nan=0.0)
+    return np.where(miss, med, X).astype(np.float32)
+
+
+def _identity(ctx, X, rows, rid):
+    F = ctx.F.iloc[rows].reset_index(drop=True)
+    from .baseline import FEATURES
+    empty = [c for c in FEATURES if c in F and not np.isfinite(F[c].to_numpy(float)).any()]
+    if empty:  # e.g. GPS features on still windows: no finite value to impute from
+        F = F.assign(**{c: 0.0 for c in empty})
+    out = evaluate.nuisance_vs_features(F, _impute(X[rows]), ctx.test, rng_of(rid), posture_fn=None)
     rec = out["bird_id_holdout_h_recall_by_bird"]
     return {"score": out["bird_id_holdout_h"], "n_birds": len(rec), "chance": out["bird_id_chance"],
             "per_bird_recall": rec, "sensitivity_full_windows": out.get("sensitivity_full_windows_h"),
             "boot": {"type": "mean_birds", "birds": rec},
             "protocol": "evaluate.nuisance_vs_features: fit on the first half of each test bird's time span, test on the second"}
+
+
+def row_G9(ctx, rep, cache):
+    """Tag identity: still windows (VeDBA < STILL_VEDBA) on the context-free path (spec v2.2). At rest only tag fit,
+    sensor offsets and posture separate birds; a level-2 design is scored on its parent's h, so day context
+    (routine) is not counted here (it is G9c)."""
+    X = rep.X if rep.base_X is None else rep.base_X
+    still = np.flatnonzero(ctx.F["vedba"].to_numpy(float) < STILL_VEDBA)
+    out = _identity(ctx, X, still, "G9")
+    out["path"] = "design h" if rep.base_X is None else "parent h (context-free)"
+    return out
+
+
+def row_G9c(ctx, rep, cache):
+    """Individual identity on every window of the design's h (the v2.1 G9; descriptive in v2.2)."""
+    return _identity(ctx, rep.X, np.arange(len(ctx.F)), "G9c")
 
 
 def row_G10(ctx, rep, cache):
@@ -1785,7 +1844,7 @@ def row_G10(ctx, rep, cache):
 
 ROW_FN = {"G1": row_G1, "G1b": row_G1b, "G2": row_G2, "G3": row_G3, "G4": row_G4, "G4b": row_G4b, "G5": row_G5,
           "G6": row_G6, "G7a": row_G7a, "G7c": row_G7c, "G7d": row_G7d, "G7b": row_G7b, "G8": row_G8, "G8b": row_G8b,
-          "G8c": row_G8c, "G9": row_G9, "G9b": row_G9b, "G10": row_G10}
+          "G8c": row_G8c, "G9": row_G9, "G9c": row_G9c, "G9b": row_G9b, "G10": row_G10}
 FLOOR_FN = {"G1": floor_G1, "G1b": floor_G1, "G2": floor_G2, "G3": floor_G3, "G8": floor_G8}
 OUT_DIR_ROWS = ("G6", "G7a", "G7b", "G7c", "G7d")  # rows writing per-test-row bootstrap files
 
@@ -1925,7 +1984,8 @@ def score_run(ctx: Ctx, run: Path, rows: list[str], refs: dict, out_dir: Path) -
     H = load_h(run, ctx)
     if H is None:
         raise SystemExit(f"{run}: embeddings without key 'h'")
-    Hnt = load_h(run, ctx, "h_notime") if design.get("uses_time") else None
+    side = bool(design.get("uses_time") or design.get("uses_env"))
+    Hnt = load_h(run, ctx, "h_notime") if side else None
     enc_cache = {}
     level2 = enc_run != run
     # concatenation designs: the level-2 checkpoint lives in design "l2_run"; outputs are [parent h, contextual h]
@@ -1950,13 +2010,16 @@ def score_run(ctx: Ctx, run: Path, rows: list[str], refs: dict, out_dir: Path) -
         Hp = load_h(enc_run, ctx)
         rep.l2 = {"run": l2_run, "parent_H": Hp, "notime": False, "uses_env": bool(design.get("uses_env")),
                   "concat": concat}
+        rep.base_X = Hp
         if rep_t is not rep:
             rep_t.l2 = {**rep.l2, "notime": True}
+            rep_t.base_X = Hp
     contam = contamination(run, ctx)
     cache = {}
     entries = {}
     for row in rows:
-        r_rep = rep_t if (row in TIME_ROWS and design.get("uses_time")) else rep
+        r_rep = rep_t if ((row in TIME_ROWS and design.get("uses_time"))
+                          or (row in ENV_ROWS and design.get("uses_env"))) else rep
         log(f"{run.name} {row}")
         res = call_row(row, ctx, r_rep, cache, out_dir)
         entries[row] = assemble(row, res, refs.get(row, {}), design, contam, r_rep,
@@ -1998,10 +2061,10 @@ def assemble(row, res, ref, design, contam, rep, enc_run, run) -> dict:
         ent["flags"].append(f"skipped: {res['skipped']}")
     if row in WINDOW_ROWS and contam:
         ent["flags"].append(contam)
-    if row in TIME_ROWS and design.get("uses_time"):
-        ent["flags"].append("scored on h_notime" if rep.name == "h_notime" else "time/position-informed: not comparable")
-    if row in ENV_ROWS and design.get("uses_env"):
-        ent["flags"].append("environment-informed: not comparable")
+    side_row = (row in TIME_ROWS and design.get("uses_time")) or (row in ENV_ROWS and design.get("uses_env"))
+    if side_row:
+        ent["flags"].append("scored on h_notime" if rep.name == "h_notime" else
+                            "time- or environment-informed: not comparable")
     if enc_run is not None:
         ent["reembedded_with"] = enc_run.name
         if enc_run != run:

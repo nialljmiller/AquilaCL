@@ -378,8 +378,9 @@ def test_end_to_end_cli(world, small):
     assert A["rows"]["G9"]["n_birds"] == len(SEARCH)
     # flags: time / environment / contamination on run B only, on the rows the spec names
     assert not any("not comparable" in f or "contaminated" in f for e in A["rows"].values() for f in e["flags"])
-    assert "time/position-informed: not comparable" in B["rows"]["G2"]["flags"]
-    assert "environment-informed: not comparable" in B["rows"]["G9"]["flags"]
+    assert "time- or environment-informed: not comparable" in B["rows"]["G2"]["flags"]
+    assert "time- or environment-informed: not comparable" in B["rows"]["G9c"]["flags"]
+    assert A["rows"]["G9c"]["model"] is not None and A["rows"]["G9c"]["kind"] == "D"
     assert not any("not comparable" in f for f in B["rows"]["G1"]["flags"])
     assert "contaminated: run trained on search birds" in B["rows"]["G6"]["flags"]
     assert not any("contaminated" in f for f in B["rows"]["G1"]["flags"])
@@ -509,3 +510,40 @@ def test_level2_concat_design(world, small, monkeypatch):
     L = json.loads((out / "scorecard.json").read_text())["rows"]
     assert seen and set(seen[1:]) == {"rL2c_s0"}
     assert L["G6"]["model"] is not None and L["G7c"]["model"] is not None
+
+
+def test_level2_env_design_g7_uses_host_env(world, small, monkeypatch):
+    """Env designs (v2.2): injected bouts carry the host's env rows; G7c runs on h_notime; G9 on the parent h."""
+    from aquilacl import seq
+
+    seen = []
+
+    def ident(run_dir, h_by_bird, meta_by_bird, device="cpu", notime=False, env_by_bird=None):
+        if env_by_bird is not None:
+            for k, m in meta_by_bird.items():
+                assert len(env_by_bird[k]) == len(m)
+        seen.append((notime, env_by_bird is not None))
+        return {k: np.asarray(v, np.float32) for k, v in h_by_bird.items()}
+
+    monkeypatch.setattr(seq, "contextual_embed", ident)
+    _precount_and_freeze(world)
+    env = world["root"] / "env_t"
+    env.mkdir()
+    run = world["root"] / "runs" / "rEnv_s0"
+    (run / "embeddings").mkdir(parents=True)
+    for f in (world["run"] / "embeddings").glob("*.npz"):
+        h = np.load(f)["h"]
+        np.savez(run / "embeddings" / f.name, h=h, h_notime=h)
+        pd.DataFrame({"wind": np.zeros(len(h))}).to_parquet(env / f"{f.stem}.parquet")
+    (run / "holdout.json").write_text(json.dumps(SEARCH))
+    (run / "config.json").write_text(json.dumps({"max_len": 64, "env": str(env)}))
+    (run / "design.json").write_text(json.dumps({"uses_time": False, "uses_env": True, "level": 2,
+                                                 "parent_run": str(world["run"])}))
+    out = world["root"] / "scores" / "env"
+    sc.main([x if x != str(world["run"]) else str(run) for x in _args(world, out, "--rows", "G7a", "G7c", "G9",
+                                                                        runs=("run",))])
+    L = json.loads((out / "scorecard.json").read_text())["rows"]
+    assert L["G7a"]["model"] is not None and L["G7c"]["model"] is not None, (L["G7a"]["flags"], L["G7c"]["flags"])
+    assert "scored on h_notime" in L["G7c"]["flags"] and "scored on h_notime" not in L["G7a"]["flags"]
+    assert (False, True) in seen and (True, True) in seen
+    assert L["G9"]["details"]["path"] == "parent h (context-free)"

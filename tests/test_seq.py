@@ -161,6 +161,17 @@ def test_env_off_reads_nothing_env_on_is_used(tmp_path, monkeypatch):
     H = {b: np.load(par / "embeddings" / f"{b}.npz")["h"] for b in birds[:1]}
     out = seq.contextual_embed(tmp_path / "withenv", H, {b: orig(win / b / "meta.parquet") for b in H})
     np.testing.assert_array_equal(out["b00"].astype(np.float16), np.load(tmp_path / "withenv/embeddings/b00.npz")["h"])
+    # v2.2: env runs write h_notime (env zeroed); it ignores the env values; env_by_bird replaces the files
+    e0 = np.load(tmp_path / "withenv/embeddings/b00.npz")
+    assert "h_notime" in e0.files and not np.allclose(e0["h"], e0["h_notime"])
+    M = {b: orig(win / b / "meta.parquet") for b in H}
+    big = {"b00": np.full((len(M["b00"]), 2), 50.0, np.float32)}
+    nt1 = seq.contextual_embed(tmp_path / "withenv", H, M, notime=True)
+    nt2 = seq.contextual_embed(tmp_path / "withenv", H, M, notime=True, env_by_bird=big)
+    np.testing.assert_allclose(nt1["b00"], nt2["b00"], atol=1e-5)
+    np.testing.assert_array_equal(nt1["b00"].astype(np.float16), e0["h_notime"])
+    h2 = seq.contextual_embed(tmp_path / "withenv", H, M, env_by_bird=big)
+    assert not np.allclose(h2["b00"], out["b00"], atol=1e-4)
 
 
 def test_trains_on_train_birds_only(tmp_path):

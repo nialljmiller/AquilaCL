@@ -3,7 +3,8 @@
 concat:  [parent h / s_p, contextual h / s_c] as its own design. s_p and s_c are the mean row norms of each block
          over the training birds, so both blocks weigh the same in distance-based rows. Writes embeddings and a
          design.json {level 2, parent_run, l2_run, concat: [s_p, s_c]}; the scorecard re-runs the level-2 model of
-         l2_run for the rows that change the input (G6, G9b, G7) and concatenates in the same way. CPU only.
+         l2_run for the rows that change the input (G6, G9b, G7) and concatenates in the same way. A seq run with
+         h_notime (time or env inputs) also gets h_notime = [parent h / s_p, contextual h_notime / s_c]. CPU only.
 shuffle: the parent h stream with windows permuted at random within each (bird, local day, window format) group,
          run through the level-2 model, and returned to the original rows. Order inside the day is destroyed;
          the day's content, the format and time structure and each window's own h are kept.
@@ -86,7 +87,8 @@ def main(argv=None):
         train = set(json.loads(a.split.read_text())["train"])
         birds = sorted(f.stem for f in (seq_run / "embeddings").glob("*.npz"))
         P = {b: np.load(parent / "embeddings" / f"{b}.npz")["h"].astype(np.float32) for b in birds}
-        C = {b: np.load(seq_run / "embeddings" / f"{b}.npz")["h"].astype(np.float32) for b in birds}
+        E = {b: np.load(seq_run / "embeddings" / f"{b}.npz") for b in birds}
+        C = {b: E[b]["h"].astype(np.float32) for b in birds}
         tr = [b for b in birds if b in train]
         sp = float(np.mean(np.concatenate([np.linalg.norm(P[b], axis=1) for b in tr])))
         sc_ = float(np.mean(np.concatenate([np.linalg.norm(C[b], axis=1) for b in tr])))
@@ -94,8 +96,11 @@ def main(argv=None):
         for b in birds:
             if len(P[b]) != len(C[b]):
                 raise SystemExit(f"{b}: parent and level-2 rows differ")
+            extra = {}
+            if "h_notime" in E[b].files:  # side-input-free path of a time or env design
+                extra["h_notime"] = np.hstack([P[b] / sp, E[b]["h_notime"].astype(np.float32) / sc_]).astype(np.float16)
             np.savez(a.out / "embeddings" / f"{b}.npz", row=np.arange(len(P[b])),
-                     h=np.hstack([P[b] / sp, C[b] / sc_]).astype(np.float16))
+                     h=np.hstack([P[b] / sp, C[b] / sc_]).astype(np.float16), **extra)
         design = {**d, "level": 2, "parent_run": str(parent), "l2_run": str(seq_run), "concat": [sp, sc_]}
     else:
         H, M = load(parent, a.windows)

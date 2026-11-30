@@ -1,4 +1,4 @@
-# Goal scorecard: specification (v2, 2026-11-27; revised after the supervisor review; frozen before any model is scored)
+# Goal scorecard: specification (v2.2, 2026-11-30; v2 frozen 2026-11-27 before any model was scored; see the change log for v2.1 and the post-hoc v2.2)
 
 ## Why this exists
 
@@ -63,7 +63,9 @@ The metrics, masks, labels and thresholds below are fixed **before** any model i
 - **Time and position information (any design):** some inputs or positional encodings are derived from clock time, date, sun, geographic position, or a window's index within a day or bout. Level-2 sequence models are the main case: scheduled bursts sit on a fixed clock, so position within a day sequence gives the hour.
   - For such designs, G2, G3, G4, G5, G7 (other-season part), G8 and G8b are scored on embeddings computed without that information: single windows, or random crops with no absolute position.
   - Otherwise these rows are printed as "time/position-informed: not comparable".
-  - The environment rule applies to the same rows: G2, G3, G4, G5, G7 (other season), G8, G8b and G9.
+  - The environment rule applies to the same rows: G2, G3, G4, G5, G7 (other season), G8, G8b, G9 and G9c.
+  - (v2.2) A design with time or environment inputs writes `h_notime` with both kinds of side input zeroed. The model is trained with those inputs dropped at random, so the zeroed case is in its training distribution. These rows are scored on `h_notime`.
+  - (v2.2) In G7, an injected bout in an environment design carries the host's environment at the host rows it replaces, because the bout is placed in the host's day. Donor weather would make detection partly a weather-mismatch test. G7c runs on `h_notime`.
 
 ## Goals
 
@@ -86,7 +88,8 @@ Selection rows (S) decide between designs. Descriptive rows (D) are reported but
 | G8 | Movement-strategy groups | D, or S if the nuisance floor < 0.9 | Bird: track-derived class from `residency_r6_v3b` (migrant or migrant-departed vs every other class with sufficient track); mean h over flight-mask windows outside Apr–Oct | AUC, sex-style CV, permutation within deployment year | same | as G1 plus young-tagged and winter-window count. The floor is evaluated once, before any model is scored. Floor ≥ 0.9 means "not testable in this design". |
 | G8b | Unsupervised bird groups | D | Bird: G1's bird vector, standardised; k-means k = 2..5 | the k with the highest minimum bootstrap Jaccard (200 bootstraps), with that Jaccard; stable when ≥ 0.75 (stage-6 rule) | same | — |
 | G8c | Behaviour types | D | Window: k-means / GMM on h of the 72 non-locked birds, K = 2..10, the stage-6 stability rule (states.py); ground sub-states as in substates.py | largest K meeting the rule, and stable sub-states per coarse state | — | — |
-| G9 | Individual identity | S | Window: 12-way bird classification on the search birds (existing evaluate.py protocol: fit on the first half of each bird's time span, test on the second) | balanced accuracy `bird_id_holdout_h` (↓); per-class recall reported | features (sensor frame) | — |
+| G9 | Tag identity (v2.2) | S | Window: still windows only (VeDBA < 0.02 g, any recording format), 12-way bird classification on the search birds (evaluate.py protocol: fit on the first half of each bird's time span, test on the second), on the **context-free path**: a level-1 design's h; a level-2 design's parent h | balanced accuracy (↓); per-class recall reported | features (sensor frame) on the same windows | — |
+| G9c | Individual identity, all windows (v2.1 G9) | D | Window: as G9 but every window and the design's own h | balanced accuracy (↓) | features | — |
 | G9b | Recording mode from acceleration alone | D | Window: full windows, GPS mask zeroed; continuous vs scheduled | balanced accuracy (↓) | features | — |
 | G10 | Kinematic guard rails | guard | Window, search birds: speed, climb, VeDBA, fore-aft tilt (physical meaning, whichever column), wingbeat frequency in flapping windows | R² (must not drop by more than 0.02 absolute) | features | — |
 
@@ -153,6 +156,13 @@ The locked test birds are scored only for the final two or three designs.
   - G9 metric named;
   - circular R² defined;
   - fixed seeds.
+- 2026-11-30 v2.2, **after** sc_base, sc_noneigh, sc_seq and sc_seqcat had been scored under v2.1. This is a post-hoc change, made on Nill's decision:
+  - **What prompted it.** The level-2 designs raised v2.1 G9 (identity on all windows) from 0.31 to about 0.60. All five guard rails passed for sc_seqcat, and day-scale context identifies birds by their routines, which is behaviour the project wants to describe (individual and group differences). The v2.1 rule counted that as "worse".
+  - **Why G9 was "lower is better".** In r4 to r6, clip-level identity was largely tag fit and sensor offsets. Lowering it raised sex AUC, and identity of that kind can stand in for sex or group labels.
+  - **Change.** G9 becomes tag identity: still windows on the context-free path. At rest, only tag fit, sensor offsets and posture separate birds, and day context is excluded. Identity on all windows with the design's h is kept as the descriptive row G9c.
+  - **Consequence.** A level-2 design on a fixed parent has the parent's G9 by construction. Its effect on identity is reported in G9c and in the clip-order controls (`RESULTS_scorecard_seqcat.md`).
+  - **Also in v2.2.** Side-input-free path `h_notime` for environment designs. The G7 environment path (host environment), which was not implemented in v2.1.
+  - Every design is rescored under v2.2 into new directories (`scorecard/<run>_v22`). v2.1 and v2.2 cards are never compared with each other.
 - 2026-11-27 v2.1, before any model was scored. Change based on model-free counts from the scorecard precount:
   - **What the counts showed.** Scheduled (k=0) bursts are mostly short by design: of 1,896,823 k=0 windows, 1,185,935 have 40 samples, 354,268 have 64 and 354,845 are full. Full daytime k=0 windows exist for only 31 of 72 birds.
   - **Change 1.** The scheduled-domain rows (G2, G3, G4, G4b, G5, G7c) now use k=0 windows with acc_samples ≥ 40, not ≥ 190.

@@ -9,7 +9,7 @@ Spec v2.2 (2d61de5). Same split, injection list and parents (sc_base_s<n>) as `R
 | sc_seqtimecat | sc_seqtime: sc_seq settings + `--time-encoding relative` (time gap between clips), time zeroed in half of training sequences | sc_seqcat |
 | sc_seqenvcat | sc_seqenv: sc_seq settings + `--env env/model_v1` (wind 10/100 m, boundary-layer height, sensible heat flux, w*, elevation, slope, aspect sin/cos, relief, height above ground, orographic uplift, two missing indicators), env zeroed in half of training sequences | sc_seqcat |
 
-Both are scored as concatenations [parent h, contextual h], like sc_seqcat. Rows that clock time or location could answer trivially (G2, G3, G4, G7c and the other TIME_ROWS / ENV_ROWS) are scored on the path with the side input zeroed.
+Both are scored as concatenations [parent h, contextual h], like sc_seqcat. Rows that clock time or location could answer trivially (G2, G3, G4, G4b, G5, G7c, G8, G8b for both; also G9 and G9c for the weather design) are scored on the path with the side input zeroed.
 
 ## Means of 5 seeds
 

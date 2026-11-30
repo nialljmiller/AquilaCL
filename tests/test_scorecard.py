@@ -475,3 +475,37 @@ def test_level2_paths_with_identity_context(world, small, monkeypatch):
     assert L["G6"]["model"] == pytest.approx(A["G6"]["model"], abs=1e-3)  # identity context: same as the parent
     assert L["G7d"]["model"] == pytest.approx(A["G7d"]["model"], abs=0.05)  # clean queries come from crops
     assert L["G7c"]["model"] is not None and L["G7a"]["model"] is not None
+
+
+def test_level2_concat_design(world, small, monkeypatch):
+    """Concatenation design: the level-2 checkpoint comes from design l2_run; re-embedded rows are [parent, context]."""
+    from aquilacl import seq
+
+    seen = []
+
+    def ident(run_dir, h_by_bird, meta_by_bird, device="cpu", notime=False):
+        seen.append(Path(run_dir).name)
+        return {k: 2 * np.asarray(v, np.float32) for k, v in h_by_bird.items()}
+
+    monkeypatch.setattr(seq, "contextual_embed", ident)
+    got = sc.l2_embed(Path("x"), {"a": (np.ones((3, 2), np.float32), None)}, "cpu", False, concat=(2.0, 4.0))
+    assert got["a"].shape == (3, 4) and np.allclose(got["a"], [[0.5, 0.5, 0.5, 0.5]] * 3)
+    _precount_and_freeze(world)
+    monkeypatch.setattr(sc, "encode_rows", lambda run, W, F, rows, dev, **k: np.c_[
+        F[sc.ACC_FEATURES].to_numpy(np.float32)[rows], np.zeros((len(rows), 120), np.float32)])
+    l2 = world["root"] / "runs" / "rL2c_s0"
+    l2.mkdir()
+    (l2 / "config.json").write_text(json.dumps({"max_len": 64}))
+    cat = world["root"] / "runs" / "rCat_s0"
+    (cat / "embeddings").mkdir(parents=True)
+    for f in (world["run"] / "embeddings").glob("*.npz"):
+        h = np.load(f)["h"].astype(np.float32)
+        np.savez(cat / "embeddings" / f.name, h=np.hstack([h, 2 * h]).astype(np.float16))
+    (cat / "holdout.json").write_text(json.dumps(SEARCH))
+    (cat / "design.json").write_text(json.dumps({"level": 2, "parent_run": str(world["run"]),
+                                                 "l2_run": str(l2), "concat": [1.0, 1.0]}))
+    out = world["root"] / "scores" / "cat"
+    sc.main([x if x != str(world["run"]) else str(cat) for x in _args(world, out, "--rows", "G6", "G7c", runs=("run",))])
+    L = json.loads((out / "scorecard.json").read_text())["rows"]
+    assert seen and set(seen[1:]) == {"rL2c_s0"}
+    assert L["G6"]["model"] is not None and L["G7c"]["model"] is not None

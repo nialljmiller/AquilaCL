@@ -1476,20 +1476,27 @@ def seq_meta(F: pd.DataFrame) -> pd.DataFrame:
                          "acc_samples": F["acc_samples"].to_numpy(), "local_solar_hour": lsh})
 
 
-def l2_embed(run: Path, pieces: dict, device: str, notime: bool) -> dict:
-    """seq.contextual_embed of {key: (parent h, meta)}; each key is its own stream."""
+def l2_embed(run: Path, pieces: dict, device: str, notime: bool, concat=None) -> dict:
+    """seq.contextual_embed of {key: (parent h, meta)}; each key is its own stream. ``concat`` = (parent scale,
+    context scale) of a concatenation design (design.json "concat"): [parent h / s_p, contextual h / s_c]."""
     from . import seq
 
     if not pieces:
         return {}
-    return seq.contextual_embed(run, {k: v[0] for k, v in pieces.items()}, {k: v[1] for k, v in pieces.items()},
-                                device, notime)
+    res = seq.contextual_embed(run, {k: v[0] for k, v in pieces.items()}, {k: v[1] for k, v in pieces.items()},
+                               device, notime)
+    if concat is None:
+        return res
+    sp, sc_ = concat
+    return {k: np.hstack([np.asarray(pieces[k][0], np.float32) / sp, np.asarray(r, np.float32) / sc_])
+            for k, r in res.items()}
 
 
-def l2_all(ctx: Ctx, run: Path, Hp: np.ndarray, notime: bool = False) -> np.ndarray:
+def l2_all(ctx: Ctx, run: Path, Hp: np.ndarray, notime: bool = False, concat=None) -> np.ndarray:
     """Contextual h of every window of ctx.F from parent h ``Hp`` (one stream per bird)."""
     starts = ctx.F.groupby("bird", sort=False).indices
-    res = l2_embed(run, {b: (Hp[ix], seq_meta(ctx.F.iloc[ix])) for b, ix in starts.items()}, ctx.device, notime)
+    res = l2_embed(run, {b: (Hp[ix], seq_meta(ctx.F.iloc[ix])) for b, ix in starts.items()}, ctx.device, notime,
+                   concat)
     out = None
     for b, ix in starts.items():
         if out is None:
@@ -1552,7 +1559,7 @@ def level2_g7_seqs(ctx: Ctx, rep: Rep, inj: pd.DataFrame, part: str) -> dict:
             pieces[ik] = (h, m)
             pieces[ck] = (hp[lo:hi], mb.iloc[lo:hi].reset_index(drop=True))
             query[e.Index] = (ik, qpos, ck, hd[hsel] - lo, day_strata(Fd, dd[sel0]), day_strata(Fb, hd[hsel]))
-    res = l2_embed(l2["run"], pieces, ctx.device, l2["notime"])
+    res = l2_embed(l2["run"], pieces, ctx.device, l2["notime"], l2.get("concat"))
     out = {}
     for i, (ik, qp, ck, cq, hr_i, hr_c) in query.items():
         o = {"seq": anomaly.norm_rows(res[ik][qp]), "clean_seq": anomaly.norm_rows(res[ck][cq])}
@@ -1921,13 +1928,16 @@ def score_run(ctx: Ctx, run: Path, rows: list[str], refs: dict, out_dir: Path) -
     Hnt = load_h(run, ctx, "h_notime") if design.get("uses_time") else None
     enc_cache = {}
     level2 = enc_run != run
+    # concatenation designs: the level-2 checkpoint lives in design "l2_run"; outputs are [parent h, contextual h]
+    l2_run = resolve_parent(run, design["l2_run"]) if level2 and design.get("l2_run") else run
+    concat = tuple(design["concat"]) if level2 and design.get("concat") else None
 
     def nogps(r):
         if level2:  # parent re-embedded with GPS zeroed for every window, then the level-2 model (whole streams)
             if "all" not in enc_cache:
                 log(f"{run.name}: level-2 GPS-zeroed re-embedding of all windows")
                 Hz = encode_rows(enc_run, ctx.windows, ctx.F, np.arange(len(ctx.F)), ctx.device)
-                enc_cache["all"] = l2_all(ctx, run, Hz)
+                enc_cache["all"] = l2_all(ctx, l2_run, Hz, concat=concat)
             return enc_cache["all"][r]
         key = r.tobytes()
         if key not in enc_cache:
@@ -1938,7 +1948,8 @@ def score_run(ctx: Ctx, run: Path, rows: list[str], refs: dict, out_dir: Path) -
     rep_t = Rep("h_notime", Hnt, True, nogps=nogps) if Hnt is not None else rep
     if level2:
         Hp = load_h(enc_run, ctx)
-        rep.l2 = {"run": run, "parent_H": Hp, "notime": False, "uses_env": bool(design.get("uses_env"))}
+        rep.l2 = {"run": l2_run, "parent_H": Hp, "notime": False, "uses_env": bool(design.get("uses_env")),
+                  "concat": concat}
         if rep_t is not rep:
             rep_t.l2 = {**rep.l2, "notime": True}
     contam = contamination(run, ctx)

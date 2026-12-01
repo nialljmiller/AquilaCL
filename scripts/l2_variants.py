@@ -62,7 +62,7 @@ def new_dir(out: Path, seq_run: Path) -> None:
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} is not empty: refusing")
     (out / "embeddings").mkdir(parents=True, exist_ok=True)
-    for f in ("holdout.json", "locked.json"):
+    for f in ("holdout.json", "locked.json", "orientation.json", "orientation.csv"):  # h stays in the parent's frame
         if (seq_run / f).exists():
             shutil.copy(seq_run / f, out / f)
 

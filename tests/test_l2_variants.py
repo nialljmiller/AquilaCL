@@ -23,3 +23,22 @@ def test_shuffle_stays_within_day_and_format():
     assert (fmt[p] == fmt).all()
     b, _ = l2v.control_input("blank", h, m, np.random.default_rng(0))
     assert np.allclose(b, h.mean())
+
+
+def test_concat_keeps_parent_frame_files(tmp_path):
+    import json
+    parent, seq_run, out = tmp_path / "base", tmp_path / "seq", tmp_path / "cat"
+    for d in (parent, seq_run):
+        (d / "embeddings").mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    for b in ("a", "b"):
+        np.savez(parent / "embeddings" / f"{b}.npz", h=rng.normal(size=(4, 3)).astype(np.float16))
+        np.savez(seq_run / "embeddings" / f"{b}.npz", h=rng.normal(size=(4, 3)).astype(np.float16))
+    (seq_run / "design.json").write_text(json.dumps({"parent_run": str(parent), "level": 2}))
+    (seq_run / "orientation.json").write_text("[]")
+    (seq_run / "holdout.json").write_text('["b"]')
+    split = tmp_path / "split.json"
+    split.write_text(json.dumps({"train": ["a"], "search": ["b"], "locked": []}))
+    l2v.main(["concat", "--seq-run", str(seq_run), "--windows", str(tmp_path), "--split", str(split), "--out", str(out)])
+    assert (out / "orientation.json").read_text() == "[]" and (out / "holdout.json").exists()
+    assert np.load(out / "embeddings" / "a.npz")["h"].shape == (4, 6)

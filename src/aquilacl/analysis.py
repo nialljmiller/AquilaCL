@@ -1373,25 +1373,29 @@ def main(argv: list[str] | None = None) -> None:
             for f in ("tagged_young", "hatch_year", "migrant") if f in ref])], ignore_index=True)
         cov["matched"] = cov["matched"].astype("Int64")
 
-    # M1
-    loss = read_loss(args.run / "loss.csv")
-    out.fig(fig_loss(loss), "m1_loss.png", "M1", "did training converge? (loss and learning rate)")
-    out.fig(fig_cosine(loss), "m1_cosine.png", "M1", "are positives pulled together and negatives apart?")
-    ev = flatten(json.loads((args.run / "evaluation.json").read_text()))
-    evt = pd.DataFrame({"key": list(ev), "value": list(ev.values())})
-    parts = evt["key"].str.rsplit(".", n=1, expand=True)
-    evt["metric"] = parts[1]
-    evt["section"] = parts[0].str.split(".").str[0]
-    evt["target"] = parts[0].str.split(".", n=1).str[1].fillna("")
-    probes = evt[evt["section"].isin(["hour_level", "window_level_holdout"])]
-    out.table(probes[["section", "target", "metric", "value"]], "m1_probes.csv", "M1",
-              "what does h encode? linear probes (hour level and held-out birds)", index=False)
-    out.table(evt[evt["section"].isin(["invariance", "nuisance_vs_features", "cluster_stability_h"])]
-              [["section", "target", "metric", "value"]], "m1_invariance.csv", "M1",
-              "is h invariant to recording format (burst crop, GPS removal, sensitivity) and stable?", index=False)
-    if (probes["section"] == "window_level_holdout").any():
-        out.fig(fig_probes(probes), "m1_probes.png", "M1", "how well do held-out birds' behaviour targets and "
-                "nuisances decode from h? (nuisance ideal = chance)")
+    # M1 (training diagnostics of a trained level-1 run; derived designs such as level-2 concatenations have no
+    # loss.csv / evaluation.json of their own)
+    if (args.run / "loss.csv").exists() and (args.run / "evaluation.json").exists():
+        loss = read_loss(args.run / "loss.csv")
+        out.fig(fig_loss(loss), "m1_loss.png", "M1", "did training converge? (loss and learning rate)")
+        out.fig(fig_cosine(loss), "m1_cosine.png", "M1", "are positives pulled together and negatives apart?")
+        ev = flatten(json.loads((args.run / "evaluation.json").read_text()))
+        evt = pd.DataFrame({"key": list(ev), "value": list(ev.values())})
+        parts = evt["key"].str.rsplit(".", n=1, expand=True)
+        evt["metric"] = parts[1]
+        evt["section"] = parts[0].str.split(".").str[0]
+        evt["target"] = parts[0].str.split(".", n=1).str[1].fillna("")
+        probes = evt[evt["section"].isin(["hour_level", "window_level_holdout"])]
+        out.table(probes[["section", "target", "metric", "value"]], "m1_probes.csv", "M1",
+                  "what does h encode? linear probes (hour level and held-out birds)", index=False)
+        out.table(evt[evt["section"].isin(["invariance", "nuisance_vs_features", "cluster_stability_h"])]
+                  [["section", "target", "metric", "value"]], "m1_invariance.csv", "M1",
+                  "is h invariant to recording format (burst crop, GPS removal, sensitivity) and stable?", index=False)
+        if (probes["section"] == "window_level_holdout").any():
+            out.fig(fig_probes(probes), "m1_probes.png", "M1", "how well do held-out birds' behaviour targets and "
+                    "nuisances decode from h? (nuisance ideal = chance)")
+    else:
+        print(f"M1 skipped: {args.run.name} has no loss.csv / evaluation.json (not a trained level-1 run)")
 
     # M2
     sample = embedding_sample(df, args.map_per_bird, args.map_total, rng)

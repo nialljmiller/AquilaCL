@@ -2,6 +2,7 @@ import json
 import re
 import sys
 import types
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -346,3 +347,14 @@ def test_with_real_reference_module(tmp_path):
     assert "tagged_young: not tested" in index
     for p in (tmp_path / "out").glob("*.csv"):
         assert "SECRET" not in p.read_text(), p.name
+
+
+def test_analysis_on_derived_run_without_training_files(tmp_path, monkeypatch):
+    _no_reference(monkeypatch)
+    args = _inputs(tmp_path)
+    run = Path(args[args.index("--run") + 1])
+    for f in ("loss.csv", "evaluation.json"):
+        (run / f).rename(tmp_path / f)  # a level-2 concatenation has neither
+    out = tmp_path / "out"
+    analysis.main(args + ["--out", str(out)])
+    assert not (out / "m1_loss.png").exists() and (out / "index.md").exists()
